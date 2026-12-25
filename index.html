@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Depoxy Proxy</title>
+        <link rel="icon" type="image/png" href="/favicon.png" />
+        <style>
+            body {
+                background-color: #111;
+                color: white;
+                font-family: sans-serif;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                height: 100vh;
+                margin: 0;
+                gap: 12px;
+            }
+            form {
+                display: flex;
+                gap: 5px;
+            }
+            input {
+                padding: 10px;
+                width: 300px;
+                max-width: 60vw;
+                border: 1px solid #333;
+                background: #222;
+                color: white;
+                border-radius: 4px;
+            }
+            button {
+                padding: 10px 20px;
+                border: none;
+                background: #444;
+                color: white;
+                border-radius: 4px;
+                cursor: pointer;
+            }
+            button:hover {
+                background: #555;
+            }
+            #status {
+                font-size: 13px;
+                color: #888;
+                min-height: 1em;
+            }
+            #transport {
+                font-size: 12px;
+                color: #888;
+                display: flex;
+                gap: 6px;
+                align-items: center;
+                flex-wrap: wrap;
+                justify-content: center;
+                max-width: 90vw;
+            }
+            select {
+                background: #222;
+                color: white;
+                border: 1px solid #333;
+                border-radius: 4px;
+                padding: 4px;
+            }
+            #transport button {
+                padding: 4px 10px;
+            }
+            #detail {
+                font-size: 12px;
+                color: #888;
+                max-width: 90vw;
+                white-space: pre-wrap;
+                text-align: center;
+            }
+        </style>
+    </head>
+    <body>
+        <form id="f">
+            <input type="text" id="url" placeholder="example.com or a search" value="example.com" autocomplete="off" />
+            <button type="submit">Go</button>
+        </form>
+        <div id="authnote" style="font-size: 12px; color: #e8a; max-width: 90vw; text-align: center"></div>
+        <div id="status"></div>
+        <div id="transport">
+            <span id="active">Transport: …</span>
+            <select id="mode" title="Where requests are made">
+                <option value="auto">Auto</option>
+                <option value="wisp">Wisp (browser does TLS)</option>
+                <option value="server">Server (old gateway)</option>
+            </select>
+            <button type="button" id="test">Test</button>
+            <button type="button" id="logout" hidden>Log out</button>
+        </div>
+        <label id="mediaRow" style="font-size: 12px; color: #888; display: flex; gap: 6px; align-items: center">
+            <input type="checkbox" id="media" style="width: auto" />
+            Send video &amp; audio through the server (try this if videos don't play)
+        </label>
+        <div id="detail"></div>
+
+        <script>
+            const status = document.getElementById("status");
+
+            // The service worker must be active before the first proxied page loads,
+            // otherwise URLs that escape rewriting have nothing to catch them.
+            const ready =
+                "serviceWorker" in navigator
+                    ? navigator.serviceWorker.register("/sw.js", { scope: "/" }).then(() => navigator.serviceWorker.ready)
+                    : Promise.reject(new Error("Service workers are not supported here (needs https or localhost)."));
+            ready.catch((e) => (status.textContent = e.message));
+
+            function normalize(input) {
+                input = input.trim();
+                if (/^https?:\/\//i.test(input)) return input;
+                if (!/\s/.test(input) && input.includes(".")) return "https://" + input;
+                return "https://duckduckgo.com/html/?q=" + encodeURIComponent(input);
+            }
+
+            // Talk to the service worker (it owns the transport).
+            async function ask(msg) {
+                const reg = await ready;
+                return new Promise((resolve) => {
+                    const ch = new MessageChannel();
+                    ch.port1.onmessage = (e) => resolve(e.data);
+                    reg.active.postMessage(msg, [ch.port2]);
+                });
+            }
+            const activeEl = document.getElementById("active");
+            const modeEl = document.getElementById("mode");
+            const detailEl = document.getElementById("detail");
+            const mediaEl = document.getElementById("media");
+            function showStatus(st) {
+                modeEl.value = st.mode;
+                mediaEl.checked = !!st.mediaViaServer;
+                activeEl.textContent =
+                    "Transport: " + (st.active === "wisp" ? "Wisp (TLS in your browser)" : "server gateway") +
+                    (st.libcurl ? " · libcurl from " + st.libcurl : " · libcurl not loaded");
+                detailEl.textContent = st.fallbackReason
+                    ? "Fell back to the server gateway:\n" + st.fallbackReason
+                    : !st.libcurl && st.attempts.length ? "libcurl load attempts:\n" + st.attempts.join("\n") : "";
+            }
+            // Password gate status: warn if the proxy is open, offer to sign out otherwise.
+            fetch("/__depoxy/auth-status", { cache: "no-store" })
+                .then((r) => r.json())
+                .then((a) => {
+                    const note = document.getElementById("authnote");
+                    if (!a.gate) note.textContent = "⚠ No password: anyone with this URL can use your proxy. Remove DEPOXY_OPEN and set DEPOXY_PASSWORD in Replit Secrets or a .env file.";
+                    else {
+                        document.getElementById("logout").hidden = false;
+                        if (a.temporaryPassword) note.textContent = "Using a temporary password (see the server console). Set DEPOXY_PASSWORD in Replit Secrets or a .env file to keep your own.";
+                    }
+                })
+                .catch(() => {});
+            document.getElementById("logout").addEventListener("click", () =>
+                fetch("/__depoxy/logout", { method: "POST" }).then(() => location.reload()),
+            );
+
+            // Load libcurl right away so the status shown here is the real one, not a guess.
+            activeEl.textContent = "Transport: checking…";
+            ready.then(() => ask({ type: "preload" })).then(showStatus).catch(() => {});
+            mediaEl.addEventListener("change", () => ask({ type: "setMedia", value: mediaEl.checked }).then(showStatus));
+            modeEl.addEventListener("change", () => ask({ type: "setMode", mode: modeEl.value }).then(showStatus));
+            document.getElementById("test").addEventListener("click", async () => {
+                detailEl.textContent = "Testing: loading libcurl and fetching https://example.com …";
+                const r = await ask({ type: "test" });
+                detailEl.textContent = r.ok
+                    ? "OK: HTTP " + r.status + " in " + r.fetchMs + " ms (libcurl load " + r.loadMs + " ms) · content-encoding: " +
+                      r.contentEncoding + (r.stillGzip ? " · BODY STILL GZIPPED" : " · body decoded") + " · " + r.bytes + " bytes"
+                    : "FAILED: " + r.error;
+                ask({ type: "status" }).then((st) => { activeEl.textContent = activeEl.textContent; showStatus(st); });
+            });
+
+            document.getElementById("f").addEventListener("submit", async (e) => {
+                e.preventDefault();
+                const raw = document.getElementById("url").value;
+                if (!raw.trim()) return;
+                status.textContent = "Starting…";
+                try {
+                    await ready;
+                    const u = new URL(normalize(raw));
+                    location.href = "/service/" + u.protocol.slice(0, -1) + "/" + u.host + u.pathname + u.search + u.hash;
+                } catch (err) {
+                    status.textContent = err.message;
+                }
+            });
+        </script>
+    </body>
+</html>

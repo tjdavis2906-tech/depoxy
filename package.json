@@ -1,0 +1,13 @@
+{
+    "name": "depoxy",
+    "version": "12.5.0",
+    "description": "A small educational web proxy: Wisp transport, in-browser rewriting",
+    "main": "server.js",
+    "scripts": {
+        "start": "node server.js"
+    },
+    "license": "MIT",
+    "optionalDependencies": {
+        "libcurl.js": "0.7.1"
+    }
+}
